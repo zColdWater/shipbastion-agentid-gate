@@ -1,0 +1,14 @@
+{
+  "name": "shipbastion-agentid-gateway",
+  "version": "1.0.0",
+  "description": "Agent ID auth + HTTP 402 pay-per-scan gateway for ShipBastion security attestations on BNB Chain",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js",
+    "demo:local": "node scripts/local-demo.js",
+    "metrics": "node scripts/metrics.js"
+  }
+}

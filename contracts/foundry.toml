@@ -1,0 +1,22 @@
+[profile.default]
+src = "src"
+out = "out"
+libs = ["lib"]
+solc_version = "0.8.24"
+evm_version = "paris"   # conservative opcode set; BNB Chain supports Shanghai/Cancun but paris keeps bytecode portable to testnet forks
+optimizer = true
+optimizer_runs = 10000
+bytecode_hash = "none"
+fs_permissions = [{ access = "read", path = "./" }]
+
+[fuzz]
+runs = 1024
+
+[rpc_endpoints]
+bsc = "${BSC_RPC_URL}"
+bsc_testnet = "${BSC_TESTNET_RPC_URL}"
+
+# Etherscan V2 unified API: one key works for BscScan (chain 56) and BscScan testnet (chain 97).
+[etherscan]
+bsc = { key = "${ETHERSCAN_API_KEY}", chain = 56 }
+bsc_testnet = { key = "${ETHERSCAN_API_KEY}", chain = 97 }

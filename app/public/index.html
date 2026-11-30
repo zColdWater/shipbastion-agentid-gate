@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ShipBastion Agent Gate: Agent ID security attestations on BNB Chain</title>
+<meta name="description" content="Agent ID holders run live launch-security scans, pay per scan on-chain, and publish attestations any BNB Chain contract can check with isSafeToInteract().">
+<style>
+  :root {
+    --bg: #0b0c0f; --panel: #13151a; --panel2: #191c22; --line: #262a33; --text: #e8eaee; --muted: #9aa1ad;
+    --accent: #2dd4bf; --accent-ink: #04201c; --ok: #3fb950; --warn: #d29922; --bad: #f85149; --info: #58a6ff;
+    --radius: 12px; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; }
+  a { color: var(--info); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 28px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: rgba(11,12,15,.92); backdrop-filter: blur(8px); z-index: 5; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; letter-spacing: .2px; }
+  .brand svg { width: 28px; height: 28px; }
+  .brand small { color: var(--muted); font-weight: 500; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .pill { font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .pill.ok { color: var(--ok); border-color: rgba(63,185,80,.4); }
+  .pill.bad { color: var(--bad); border-color: rgba(248,81,73,.4); }
+  .pill.gold { color: var(--accent); border-color: rgba(45,212,191,.45); }
+  main { max-width: 1180px; margin: 0 auto; padding: 28px; display: grid; gap: 22px; }
+  .hero h1 { font-size: 30px; line-height: 1.2; margin: 6px 0 8px; letter-spacing: -.3px; }
+  .hero p { color: var(--muted); max-width: 820px; margin: 0; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; }
+  @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } header { padding: 14px 16px; } main { padding: 18px; } }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 12px; display: flex; gap: 8px; align-items: center; }
+  .step { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; background: var(--panel2); border: 1px solid var(--line); color: var(--text); font-size: 12px; }
+  .card.active { border-color: rgba(45,212,191,.55); }
+  button { font: inherit; border-radius: 9px; border: 1px solid var(--line); background: var(--panel2); color: var(--text); padding: 9px 14px; cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  input, select { font: inherit; width: 100%; background: var(--bg); border: 1px solid var(--line); color: var(--text); border-radius: 9px; padding: 9px 11px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-size: 14px; }
+  .kv dt { color: var(--muted); }
+  .kv dd { margin: 0; text-align: right; font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
+  .mono { font-family: var(--mono); font-size: 13px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12.5px; }
+  .log { font-family: var(--mono); font-size: 12px; color: var(--muted); background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 10px; max-height: 160px; overflow: auto; white-space: pre-wrap; margin-top: 12px; }
+  .score { display: flex; gap: 18px; align-items: center; }
+  .ring { --v: 0; --c: var(--ok); width: 92px; height: 92px; border-radius: 50%; display: grid; place-items: center; background: conic-gradient(var(--c) calc(var(--v) * 1%), var(--panel2) 0); }
+  .ring span { width: 74px; height: 74px; border-radius: 50%; background: var(--panel); display: grid; place-items: center; font-size: 24px; font-weight: 700; }
+  .findings { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 6px; }
+  .findings li { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 13.5px; }
+  .sev { font-family: var(--mono); font-size: 11px; text-transform: uppercase; margin-right: 8px; }
+  .sev.critical, .sev.high { color: var(--bad); } .sev.medium { color: var(--warn); } .sev.low, .sev.info { color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; }
+  td.num { font-family: var(--mono); }
+  .empty { color: var(--muted); padding: 18px 10px; }
+  .two { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; }
+  @media (max-width: 960px) { .two { grid-template-columns: 1fr; } }
+  .notice { border: 1px solid var(--line); border-left: 3px solid var(--warn); background: var(--panel); border-radius: 10px; padding: 12px 14px; font-size: 13px; color: var(--muted); }
+  footer { max-width: 1180px; margin: 0 auto; padding: 8px 28px 40px; color: var(--muted); font-size: 12.5px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#2dd4bf"/><path fill="#04201c" d="M9 8.5h2.5v2h2.25v-2h2.5v2h2.25v-2h2.5v6.25c0 4.3-2.95 7.65-7 8.75-4.05-1.1-7-4.45-7-8.75V8.5z"/></svg>
+    <div>ShipBastion Agent Gate <small>for Agent ID holders</small></div>
+  </div>
+  <div class="row">
+    <span id="netPill" class="pill">network</span>
+    <span id="agentPill" class="pill hidden">Agent ID</span>
+    <button id="connectBtn" class="primary">Connect wallet</button>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <span class="pill gold">Agent ID &middot; HTTP 402 pay-per-scan &middot; on-chain attestations</span>
+    <h1>Security attestations that BNB Chain contracts and AI agents can check on-chain.</h1>
+    <p>Sign in with your wallet. If it holds an Agent ID, you get a free scan every day and 50 to 75% off after that. Run a live launch-security scan of a dApp and its contract, then publish the signed result on-chain. Any protocol can then call <span class="mono">isSafeToInteract(target)</span> before routing funds.</p>
+  </section>
+
+  <div class="grid">
+    <section class="card active" id="card1">
+      <h2><span class="step">1</span> Sign in and check your Agent ID</h2>
+      <dl class="kv" id="me">
+        <dt>Wallet</dt><dd id="meAddr">not connected</dd>
+        <dt>Agent ID</dt><dd id="meAgent">-</dd>
+        <dt>Tier</dt><dd id="meTier">-</dd>
+        <dt>Free scans today</dt><dd id="meFree">-</dd>
+        <dt>Price (BNB)</dt><dd id="mePriceN">-</dd>
+        <dt>Price (stablecoin)</dt><dd id="mePriceT">-</dd>
+        <dt>Attestations published</dt><dd id="meAtt">-</dd>
+      </dl>
+      <p class="small muted" id="claimHint" style="margin-top:12px">Signing in only proves you control the wallet. It cannot move funds. We check only your own wallet's Agent ID.</p>
+    </section>
+
+    <section class="card" id="card2">
+      <h2><span class="step">2</span> Request a scan and pay</h2>
+      <label for="url">dApp website (https)</label>
+      <input id="url" placeholder="yourdapp.xyz" autocomplete="off">
+      <label for="target">Contract on this chain (optional)</label>
+      <input id="target" placeholder="0x..." autocomplete="off" class="mono">
+      <label for="currency">Pay with</label>
+      <select id="currency"><option value="native">BNB</option><option value="token">Stablecoin</option></select>
+      <div class="row" style="margin-top:14px">
+        <button id="quoteBtn" disabled>Get quote (HTTP 402)</button>
+        <button id="payBtn" class="primary" disabled>Pay on-chain and scan</button>
+      </div>
+      <div id="quoteBox" class="small muted" style="margin-top:10px"></div>
+    </section>
+
+    <section class="card" id="card3">
+      <h2><span class="step">3</span> Publish the attestation</h2>
+      <div id="result" class="muted small">Your scan result will appear here.</div>
+      <div class="row" style="margin-top:14px">
+        <button id="publishBtn" class="primary" disabled>Publish on-chain</button>
+        <a id="reportLink" class="small hidden" target="_blank" rel="noopener">Full report (JSON)</a>
+      </div>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>Activity</h2>
+    <div class="log" id="log">Ready.</div>
+  </section>
+
+  <div class="two">
+    <section class="card">
+      <h2>Leaderboard: audited dApps (from on-chain AuditRecorded events)</h2>
+      <table>
+        <thead><tr><th>dApp</th><th>Contract</th><th>Score</th><th>Grade</th><th>Critical</th><th>Attested by</th><th></th></tr></thead>
+        <tbody id="lbBody"><tr><td colspan="7" class="empty">Loading...</td></tr></tbody>
+      </table>
+      <p class="small muted" id="lbMeta"></p>
+    </section>
+    <div style="display:grid; gap:16px; align-content:start">
+      <section class="card">
+        <h2>Top Agent ID auditors</h2>
+        <table><thead><tr><th>Agent</th><th>Attestations</th></tr></thead><tbody id="agentsBody"><tr><td colspan="2" class="empty">-</td></tr></tbody></table>
+      </section>
+      <section class="card">
+        <h2>Is this contract safe to interact with?</h2>
+        <input id="checkAddr" placeholder="0x contract address" class="mono">
+        <div class="row" style="margin-top:10px"><button id="checkBtn">Check on-chain</button></div>
+        <div id="checkOut" class="small" style="margin-top:10px"></div>
+      </section>
+    </div>
+  </div>
+
+  <section class="card">
+    <h2>Using a Binance Agentic Wallet (AI agent)?</h2>
+    <p class="small muted" style="margin-top:0">Agentic Wallets sign EIP-712 typed data and make contract calls in Developer Mode, and you confirm each one in the Binance App. The gateway hands your agent ready-to-run commands at every step. Install the agent skill from <span class="mono">skills/shipbastion-agent-gate/SKILL.md</span> in this repo.</p>
+    <pre class="log" style="max-height:none">1  POST /api/auth/challenge       -> run agenticWallet.preview (baw sign-message ... --signType EIP712), then execute
+   POST /api/auth/verify          {"address","signature","signType":"eip712"}
+2  POST /api/scan                 -> HTTP 402: run accepts[0].extra.agenticWallet.preview (baw contract-call ...), confirm in app
+3  POST /api/scan + X-PAYMENT     -> 200 report + signed attestation
+4  run publish.agenticWallet.preview -> recordAttestation on-chain, visible to every contract via isSafeToInteract()</pre>
+  </section>
+
+  <section class="card">
+    <h2>Integrate in one line</h2>
+    <pre class="log" style="max-height:none">// Solidity: refuse to route funds to contracts without a fresh Agent ID-attested audit
+require(IShipBastionAgentGate(<span id="gateAddr1">GATE</span>).isSafeToInteract(pool), "unaudited");
+
+// HTTP agents: GET /.well-known/x402, then POST /api/scan, answer the 402, retry with X-PAYMENT</pre>
+  </section>
+
+  <div class="notice">
+    Risk notice: scan results are automated signals, not a guarantee of safety and not investment advice. Every payment and publication is a normal wallet transaction that you review and confirm yourself. Nothing is signed automatically. We never ask for seed phrases, private keys, API secrets or pairing codes. Contract owner powers are listed in the README: pricing, pause, attestor rotation. The owner cannot edit or delete audits and never holds user funds. ShipBastion is an independent project and is not affiliated with or endorsed by Binance.
+  </div>
+</main>
+<footer>
+  Contract: <a id="gateLink" target="_blank" rel="noopener" class="mono">-</a> &middot; Agent ID registry: <span id="regAddr" class="mono">-</span> &middot; Open source (MIT)
+</footer>
+<script type="module" src="/app.js"></script>
+</body>
+</html>
