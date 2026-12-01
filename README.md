@@ -13,6 +13,19 @@ ShipBastion Agent Gate turns a [Binance Wallet Agent ID](https://www.binance.com
 
 ---
 
+## Live on BNB Chain mainnet (chainId 56)
+
+| Item | Value |
+|---|---|
+| Gateway + dashboard | **https://agentgate.shipbastion.com** (`/api/health`, `/api/config`) |
+| `ShipBastionAgentGate` | [`0xBe9Ab4247a181f8DBbEAB7a6641573Fd2c33D6E5`](https://bscscan.com/address/0xBe9Ab4247a181f8DBbEAB7a6641573Fd2c33D6E5), deploy block 136888355, tx [`0xe33b91a4…937c`](https://bscscan.com/tx/0xe33b91a4482b42d9fcc80bb1a8b68af51f50ea2a7b07dbb275eca73437d1937c) |
+| Source verification | Sourcify **full match** (creation + runtime): https://repo.sourcify.dev/56/0xBe9Ab4247a181f8DBbEAB7a6641573Fd2c33D6E5 |
+| Agent ID registry (immutable) | official SPACE ID Agent ID `0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F` (`registryIsOfficial: true`) |
+| Pay token | BSC-USD `0x55d398326f99059fF775485246999027B3197955`; prices 0.0002 BNB or 0.10 USDT per scan |
+| Treasury (receives every payment in the same tx) | `0x4Ac77B91D00E4E7707868FfAbeF8a544637FE6b0` |
+| Attestor (public address, zero balance, key only on the gateway host) | `0x497FB48b1827aA4851B163107159AEC876d5639F` (`attestorMatchesChain: true`) |
+| Ownership | two-step transfer to the treasury started (tx [`0x85505083…1048`](https://bscscan.com/tx/0x85505083c60cf8868ad6510203ec304ea43971a2520eb5524eb5cb87ee571048)), pending `acceptOwnership` |
+
 ## Architecture
 
 ```

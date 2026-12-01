@@ -9,9 +9,9 @@ Submission form: https://app.binance.com/uni-qr/user-survey/fb26d2bd25e04329b1ba
 | Field | Value |
 |---|---|
 | Project name | ShipBastion Agent Gate |
-| Website | `https://<PUBLIC_BASE_URL>` (fill after the gateway is deployed) |
-| Contract address(es) | `ShipBastionAgentGate`: `0x<fill after deploy>` (BNB Chain mainnet, verified on BscScan) |
-| GitHub | https://github.com/zColdWater/shipbastion-bnb-agentid |
+| Website | https://agentgate.shipbastion.com |
+| Contract address(es) | `ShipBastionAgentGate`: `0xBe9Ab4247a181f8DBbEAB7a6641573Fd2c33D6E5` (BNB Chain mainnet, deploy block 136888355, Sourcify full match) |
+| GitHub | https://github.com/zColdWater/shipbastion-agentid-gate |
 | Reward receiving address | founder fills in; never paste a private key or seed phrase into any form |
 | Track focus | Agent Application Innovation Award. The same contract also counts toward the on-chain Pioneer ranking. |
 
@@ -23,10 +23,10 @@ Submission form: https://app.binance.com/uni-qr/user-survey/fb26d2bd25e04329b1ba
 
 | Requirement (from the announcement) | Status | Evidence |
 |---|---|---|
-| Smart contract deployed on BNB Chain | TODO, founder (about 0.002 BNB) | `README.md` > Deploy |
-| Source verified and open-sourced on BscScan | TODO, `--verify` in the deploy command | BscScan "Contract" tab shows a green check |
+| Smart contract deployed on BNB Chain | Done | `0xBe9Ab4247a181f8DBbEAB7a6641573Fd2c33D6E5`, tx `0xe33b91a4482b42d9fcc80bb1a8b68af51f50ea2a7b07dbb275eca73437d1937c` |
+| Source verified and open-sourced on BscScan | Sourcify full match done; BscScan green check: one-time `forge verify-contract` with an Etherscan V2 key (README) | https://repo.sourcify.dev/56/0xBe9Ab4247a181f8DBbEAB7a6641573Fd2c33D6E5 |
 | Actively uses Agent ID | Done | `isAgent()` gates `recordAttestation`, `quote()`, `freeScansLeft()`; the registry is the official `0x60B9...022F`, immutable |
-| Innovation: product live with core features usable | TODO, gateway hosting | `node --env-file=.env server.js` on any VPS |
+| Innovation: product live with core features usable | Done | https://agentgate.shipbastion.com (`/api/health`, `/api/config` return 200) |
 | Innovation: at least 30 Agent ID addresses interacting during the Submission Period | TODO, outreach | `GROWTH_30_AGENTS.md`; track with `npm run metrics` |
 | One project per team, one award per project | Noted | |
 | Trading products show risk warnings | Not a trading product; risk notice shown anyway | dashboard footer |
