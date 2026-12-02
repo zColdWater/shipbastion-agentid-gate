@@ -421,7 +421,12 @@ export function createApp(cfg, deps = {}) {
   async function route(req, res) {
     const u = new URL(req.url, 'http://x');
     const p = u.pathname;
-    const ip = req.socket.remoteAddress || 'unknown';
+    const rawRemote = req.socket.remoteAddress || 'unknown';
+    const isLoopback = rawRemote === '127.0.0.1' || rawRemote === '::1' || rawRemote === '::ffff:127.0.0.1';
+    const realIp = isLoopback && typeof req.headers['x-real-ip'] === 'string' && req.headers['x-real-ip'].trim()
+      ? req.headers['x-real-ip'].trim()
+      : rawRemote;
+    const ip = realIp;
 
     if (req.method === 'OPTIONS') {
       return send(res, 204, '', {
