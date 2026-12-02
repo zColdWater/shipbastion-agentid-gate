@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createApp, loadConfig, KEEP_ALIVE_TIMEOUT_MS, HEADERS_TIMEOUT_MS } from '../server.js';
-import { createRpc } from '../lib/rpc.js';
+import { createRpc, createResilientLookup, nodeFetch } from '../lib/rpc.js';
 import { addressFromPrivateKey } from '../lib/secp256k1.js';
 
 const ATTESTOR = '0x' + '42'.repeat(32);
@@ -76,6 +76,54 @@ test('rpc: when every endpoint fails the error names the host, not the URL path'
   const f = fakeFetch({ 'a.rpc': async () => { throw new TypeError('fetch failed'); }, 'b.rpc': async () => ({ ok: false, status: 503, text: async () => 'down' }) });
   const rpc = createRpc(['https://a.rpc/secret-key', 'https://b.rpc/other-key'], { fetchImpl: f.impl });
   await assert.rejects(rpc.blockNumber(), (e) => /^b\.rpc: HTTP 503/.test(e.message) && !e.message.includes('key'));
+});
+
+test('dns: fresh answers are cached, and the last good answer is served when the resolver fails', async () => {
+  let t = 0;
+  let calls = 0;
+  let failing = false;
+  const fakeDns = (host, opts, cb) => {
+    calls++;
+    if (failing) return cb(Object.assign(new Error(`getaddrinfo EAI_AGAIN ${host}`), { code: 'EAI_AGAIN' }));
+    cb(null, [{ address: '203.0.113.7', family: 4 }, { address: '2001:db8::7', family: 6 }]);
+  };
+  const lookup = createResilientLookup({ lookup: fakeDns, freshMs: 1000, staleMs: 60_000, now: () => t });
+  const ask = (opts) => new Promise((res) => lookup('bsc-rpc.example', opts, (err, a, f) => res({ err: err?.code, a, f })));
+  assert.deepEqual(await ask({}), { err: undefined, a: '203.0.113.7', f: 4 });
+  assert.deepEqual(await ask({ family: 6 }), { err: undefined, a: '2001:db8::7', f: 6 });
+  assert.deepEqual((await ask({ all: true })).a, [{ address: '203.0.113.7', family: 4 }, { address: '2001:db8::7', family: 6 }]);
+  assert.equal(calls, 1, 'answered from the fresh cache');
+  failing = true;
+  t = 5000; // fresh window over, resolver down -> stale answer
+  assert.deepEqual(await ask({}), { err: undefined, a: '203.0.113.7', f: 4 });
+  t = 120_000; // beyond the stale window -> the resolver error surfaces
+  assert.equal((await ask({})).err, 'EAI_AGAIN');
+  const cold = createResilientLookup({ lookup: fakeDns });
+  assert.equal(await new Promise((res) => cold('never-seen.example', {}, (err) => res(err?.code))), 'EAI_AGAIN');
+});
+
+test('rpc: the default node:http transport talks JSON-RPC (resolves hostnames through the resilient lookup)', async () => {
+  const srv = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      const { id, method } = JSON.parse(body);
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify(method === 'eth_blockNumber' ? { jsonrpc: '2.0', id, result: '0x7b' } : { jsonrpc: '2.0', id, error: { code: 3, message: 'execution reverted' } }));
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const rpc = createRpc(`http://localhost:${srv.address().port}`);
+    assert.equal(await rpc.blockNumber(), 123);
+    await assert.rejects(rpc.ethCall(GATE, '0x'), /execution reverted/);
+    const res = await nodeFetch(`http://127.0.0.1:${srv.address().port}`, { body: JSON.stringify({ id: 1, method: 'eth_blockNumber' }) });
+    assert.equal(res.ok, true);
+    assert.equal(JSON.parse(await res.text()).result, '0x7b');
+  } finally {
+    srv.closeAllConnections();
+    srv.close();
+  }
 });
 
 test('rpc: a single URL string still works', async () => {

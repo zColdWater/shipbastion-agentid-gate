@@ -671,7 +671,7 @@ export function createApp(cfg, deps = {}) {
   server.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS;
   server.headersTimeout = HEADERS_TIMEOUT_MS;
 
-  return { server, attestorAddress, refreshIndex, leaderboard, quotes, rpc };
+  return { server, attestorAddress, refreshIndex, leaderboard, quotes, rpc, chainConfig: cachedChainConfig };
 }
 
 export function gradeOf(score) {
@@ -690,5 +690,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.log(`ShipBastion Agent ID Gateway on http://${cfg.host}:${cfg.port}`);
     console.log(`chain ${cfg.chainId} via ${app.rpc.status().map((s) => s.host).join(' -> ')} | gate ${cfg.gateAddress} | attestor ${app.attestorAddress}`);
     app.refreshIndex(true); // start the event backfill now rather than on the first visitor's request
+    // Prime the /api/config cache so the first visitor after a restart never waits on (or fails with) a cold read.
+    (function warmConfig(attempt) {
+      app.chainConfig().catch(() => attempt < 30 && setTimeout(warmConfig, 2000, attempt + 1).unref());
+    })(1);
   });
 }
