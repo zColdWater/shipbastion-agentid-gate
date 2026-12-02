@@ -21,6 +21,15 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const OFFICIAL_AGENT_ID_REGISTRY = '0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F';
 const CHAIN_NAMES = { 56: 'BNB Smart Chain', 97: 'BNB Smart Chain Testnet', 31337: 'Local Anvil' };
 const EXPLORERS = { 56: 'https://bscscan.com', 97: 'https://testnet.bscscan.com' };
+/** Read fallbacks per chain, tried after RPC_URL. bsc-dataseed has no eth_getLogs, so the indexer still relies on publicnode. */
+const DEFAULT_RPC_FALLBACKS = { 56: ['https://bsc-rpc.publicnode.com', 'https://bsc-dataseed.binance.org'] };
+// Caddy's reverse_proxy keeps idle upstream connections for 2 minutes by default, while Node closes idle
+// keep-alive sockets after 5 s. Keep ours open longer than the proxy's so the proxy always closes first and
+// never reuses a socket Node is tearing down.
+export const KEEP_ALIVE_TIMEOUT_MS = 125_000;
+export const HEADERS_TIMEOUT_MS = KEEP_ALIVE_TIMEOUT_MS + 1_000;
+/** eth_getLogs block span per request (publicnode caps a query at 10,000 blocks). */
+const LOG_CHUNK_BLOCKS = 5_000;
 
 export function loadConfig(env = process.env) {
   const cfg = {
@@ -28,6 +37,9 @@ export function loadConfig(env = process.env) {
     host: env.HOST || '127.0.0.1',
     publicBaseUrl: (env.PUBLIC_BASE_URL || `http://127.0.0.1:${env.PORT || 8787}`).replace(/\/$/, ''),
     rpcUrl: env.RPC_URL || 'https://bsc-rpc.publicnode.com',
+    // Comma-separated, tried in order after RPC_URL. Unset = chain default (resolved in createApp); empty = none.
+    rpcFallbackUrls: env.RPC_FALLBACK_URLS === undefined ? null : env.RPC_FALLBACK_URLS.split(',').map((s) => s.trim()).filter(Boolean),
+    configCacheMs: Number(env.CONFIG_CACHE_MS ?? 60_000),
     chainId: Number(env.CHAIN_ID || 56),
     gateAddress: env.GATE_ADDRESS || '',
     deployBlock: Number(env.DEPLOY_BLOCK || 0),
@@ -109,7 +121,8 @@ export function createApp(cfg, deps = {}) {
   if (!cfg.gateAddress || !isAddress(cfg.gateAddress)) throw new Error('GATE_ADDRESS is required');
   if (!cfg.attestorKey) throw new Error('ATTESTOR_PRIVATE_KEY is required (dedicated hot key, never a treasury key)');
   const attestorAddress = addressFromPrivateKey(cfg.attestorKey);
-  const rpc = deps.rpc || createRpc(cfg.rpcUrl, { fetchImpl: deps.fetchImpl });
+  const rpcUrls = [cfg.rpcUrl, ...(cfg.rpcFallbackUrls ?? DEFAULT_RPC_FALLBACKS[cfg.chainId] ?? [])];
+  const rpc = deps.rpc || createRpc(rpcUrls, { fetchImpl: deps.fetchImpl });
   const gate = deps.gate || createGate(rpc, toChecksumAddress(cfg.gateAddress));
   const scanner = deps.scanner || createScanner({ mcpUrl: cfg.mcpUrl, rpc, fetchImpl: deps.fetchImpl });
 
@@ -137,11 +150,41 @@ export function createApp(cfg, deps = {}) {
   function persist() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(async () => {
-      await mkdir(cfg.dataDir, { recursive: true });
-      const cutoff = now() - 7 * 86400;
-      for (const [k, v] of quotes) if (v.createdAt < cutoff) quotes.delete(k);
-      await writeFile(statePath, JSON.stringify({ quotes: [...quotes], hostnames: [...hostnames] }));
+      try {
+        await mkdir(cfg.dataDir, { recursive: true });
+        const cutoff = now() - 7 * 86400;
+        for (const [k, v] of quotes) if (v.createdAt < cutoff) quotes.delete(k);
+        await writeFile(statePath, JSON.stringify({ quotes: [...quotes], hostnames: [...hostnames] }));
+      } catch (e) {
+        console.error('state save failed:', e.message); // never let a disk error take the process down
+      }
     }, 50);
+  }
+
+  // ---- /api/config chain reads: 13 eth_calls of near-static values ----------------------------
+  // Cached for cfg.configCacheMs. Concurrent requests share one in-flight read, and the last good copy
+  // keeps being served if every RPC endpoint is failing.
+  const chainCfg = { value: null, at: 0, inflight: null };
+  async function cachedChainConfig() {
+    const age = Date.now() - chainCfg.at;
+    if (chainCfg.value && age < cfg.configCacheMs) return { c: chainCfg.value, at: chainCfg.at, cache: 'hit' };
+    chainCfg.inflight ??= gate
+      .config()
+      .then((v) => {
+        chainCfg.value = v;
+        chainCfg.at = Date.now();
+        return v;
+      })
+      .finally(() => {
+        chainCfg.inflight = null;
+      });
+    try {
+      const c = await chainCfg.inflight;
+      return { c, at: chainCfg.at, cache: 'miss' };
+    } catch (e) {
+      if (chainCfg.value) return { c: chainCfg.value, at: chainCfg.at, cache: 'stale' };
+      throw e;
+    }
   }
 
   const authLimiter = rateLimiter({ capacity: 20, refillPerSec: 0.2 });
@@ -208,21 +251,35 @@ export function createApp(cfg, deps = {}) {
   }
 
   // ---- index of on-chain attestations ---------------------------------------------------------
-  async function refreshIndex(force = false) {
-    if (!force && Date.now() - index.refreshedAt < 15_000) return;
-    index.refreshedAt = Date.now();
+  // One refresh at a time (two overlapping scans of the same range would double-count events), and
+  // progress is kept per chunk, so a failed request resumes where it stopped instead of rescanning.
+  let indexing = null;
+  async function indexChain() {
     try {
       const head = await rpc.blockNumber();
-      if (head > index.lastBlock) {
-        const logs = await gate.auditLogs(Math.max(index.lastBlock + 1, cfg.deployBlock), head);
-        index.audits.push(...logs);
-        index.lastBlock = head;
+      for (let from = Math.max(index.lastBlock + 1, cfg.deployBlock); from <= head; ) {
+        const to = Math.min(head, from + LOG_CHUNK_BLOCKS - 1);
+        index.audits.push(...(await gate.auditLogs(from, to, LOG_CHUNK_BLOCKS)));
+        index.lastBlock = to;
+        from = to + 1;
       }
       index.error = null;
     } catch (e) {
       index.error = e.message;
     }
   }
+  async function refreshIndex(force = false) {
+    while (indexing) await indexing;
+    if (!force && Date.now() - index.refreshedAt < 15_000) return;
+    index.refreshedAt = Date.now();
+    indexing = indexChain().finally(() => {
+      indexing = null;
+    });
+    return indexing;
+  }
+  /** Request handlers wait for the index briefly, then answer with what is indexed so far (a long backfill continues in the background). */
+  const indexForRequest = (force = false) =>
+    Promise.race([refreshIndex(force), new Promise((r) => setTimeout(r, cfg.indexWaitMs ?? 3000).unref())]);
 
   function leaderboard() {
     const latestByDomain = new Map();
@@ -408,19 +465,24 @@ export function createApp(cfg, deps = {}) {
 
   function send(res, status, body, headers = {}) {
     const isStr = typeof body === 'string' || Buffer.isBuffer(body);
+    const payload = isStr ? body : bigJson(body); // serialize before writing headers, so a failure can still become a clean 500
     res.writeHead(status, {
       ...SECURITY_HEADERS,
       'content-type': isStr ? 'text/plain; charset=utf-8' : 'application/json; charset=utf-8',
       'cache-control': 'no-store',
+      // An explicit length lets HEAD mirror GET and keeps HTTP/1.1 clients from dropping the socket after a HEAD.
+      ...(status === 204 ? {} : { 'content-length': Buffer.byteLength(payload) }),
       ...headers,
     });
-    res.end(isStr ? body : bigJson(body));
+    res.end(payload);
   }
 
   // ---- router -----------------------------------------------------------------------------------
   async function route(req, res) {
     const u = new URL(req.url, 'http://x');
     const p = u.pathname;
+    // HEAD is answered like GET (Node drops the body), so `curl -I` and link checkers see the real status.
+    const method = req.method === 'HEAD' ? 'GET' : req.method;
     const rawRemote = req.socket.remoteAddress || 'unknown';
     const isLoopback = rawRemote === '127.0.0.1' || rawRemote === '::1' || rawRemote === '::ffff:127.0.0.1';
     const realIp = isLoopback && typeof req.headers['x-real-ip'] === 'string' && req.headers['x-real-ip'].trim()
@@ -428,7 +490,7 @@ export function createApp(cfg, deps = {}) {
       : rawRemote;
     const ip = realIp;
 
-    if (req.method === 'OPTIONS') {
+    if (method === 'OPTIONS') {
       return send(res, 204, '', {
         'access-control-allow-origin': '*',
         'access-control-allow-headers': 'authorization, content-type, x-payment, payment-signature',
@@ -436,28 +498,34 @@ export function createApp(cfg, deps = {}) {
       });
     }
 
-    if (req.method === 'GET' && STATIC[p]) {
+    if (method === 'GET' && STATIC[p]) {
       const [file, type] = STATIC[p];
       return send(res, 200, await readFile(path.join(__dirname, file)), { 'content-type': type, 'cache-control': 'no-cache' });
     }
 
-    if (req.method === 'GET' && p === '/api/health') return send(res, 200, { ok: true, attestor: attestorAddress });
+    if (method === 'GET' && p === '/api/health') return send(res, 200, { ok: true, attestor: attestorAddress, rpc: rpc.status?.() });
 
-    if (req.method === 'GET' && p === '/api/config') {
-      const c = await gate.config();
-      return send(res, 200, {
-        chainId: cfg.chainId,
-        chainName: CHAIN_NAMES[cfg.chainId] || `Chain ${cfg.chainId}`,
-        explorer: EXPLORERS[cfg.chainId] || null,
-        gate: gate.address,
-        officialAgentIdRegistry: OFFICIAL_AGENT_ID_REGISTRY,
-        registryIsOfficial: c.registry.toLowerCase() === OFFICIAL_AGENT_ID_REGISTRY.toLowerCase(),
-        attestorMatchesChain: c.attestor.toLowerCase() === attestorAddress.toLowerCase(),
-        ...c,
-      });
+    if (method === 'GET' && p === '/api/config') {
+      const { c, at, cache } = await cachedChainConfig();
+      return send(
+        res,
+        200,
+        {
+          chainId: cfg.chainId,
+          chainName: CHAIN_NAMES[cfg.chainId] || `Chain ${cfg.chainId}`,
+          explorer: EXPLORERS[cfg.chainId] || null,
+          gate: gate.address,
+          officialAgentIdRegistry: OFFICIAL_AGENT_ID_REGISTRY,
+          registryIsOfficial: c.registry.toLowerCase() === OFFICIAL_AGENT_ID_REGISTRY.toLowerCase(),
+          attestorMatchesChain: c.attestor.toLowerCase() === attestorAddress.toLowerCase(),
+          ...c,
+          readAt: new Date(at).toISOString(),
+        },
+        { 'x-cache': cache },
+      );
     }
 
-    if (req.method === 'GET' && p === '/.well-known/x402') {
+    if (method === 'GET' && p === '/.well-known/x402') {
       return send(res, 200, {
         x402Version: 2,
         name: 'ShipBastion Agent ID Gate',
@@ -473,7 +541,7 @@ export function createApp(cfg, deps = {}) {
       });
     }
 
-    if (req.method === 'POST' && p === '/api/auth/challenge') {
+    if (method === 'POST' && p === '/api/auth/challenge') {
       if (!authLimiter(ip)) throw new HttpError(429, 'slow down');
       const { address } = await readJsonBody(req);
       if (!isAddress(address)) throw new HttpError(400, 'address required');
@@ -508,7 +576,7 @@ export function createApp(cfg, deps = {}) {
       });
     }
 
-    if (req.method === 'POST' && p === '/api/auth/verify') {
+    if (method === 'POST' && p === '/api/auth/verify') {
       if (!authLimiter(ip)) throw new HttpError(429, 'slow down');
       const { address, signature, signType } = await readJsonBody(req);
       if (!isAddress(address) || typeof signature !== 'string') throw new HttpError(400, 'address and signature required');
@@ -526,12 +594,12 @@ export function createApp(cfg, deps = {}) {
       return send(res, 200, { token: issueToken(recovered), ...status });
     }
 
-    if (req.method === 'GET' && p === '/api/me') {
+    if (method === 'GET' && p === '/api/me') {
       const addr = requireAuth(req);
       return send(res, 200, await agentStatus(addr));
     }
 
-    if (req.method === 'POST' && p === '/api/scan') {
+    if (method === 'POST' && p === '/api/scan') {
       const addr = requireAuth(req);
       if (!scanLimiter(addr.toLowerCase())) throw new HttpError(429, 'scan rate limit reached, try again shortly');
       const body = await readJsonBody(req);
@@ -552,15 +620,15 @@ export function createApp(cfg, deps = {}) {
       });
     }
 
-    if (req.method === 'GET' && p === '/api/leaderboard') {
-      await refreshIndex(u.searchParams.get('refresh') === '1');
+    if (method === 'GET' && p === '/api/leaderboard') {
+      await indexForRequest(u.searchParams.get('refresh') === '1');
       return send(res, 200, leaderboard());
     }
 
-    if (req.method === 'GET' && p === '/api/audit') {
+    if (method === 'GET' && p === '/api/audit') {
       const target = u.searchParams.get('target');
       const domain = u.searchParams.get('domain');
-      await refreshIndex();
+      await indexForRequest();
       if (target) {
         if (!isAddress(target)) throw new HttpError(400, 'bad target');
         const safe = await gate.isSafeToInteract(target);
@@ -578,7 +646,7 @@ export function createApp(cfg, deps = {}) {
     }
 
     const m = p.match(/^\/reports\/(0x[0-9a-f]{64})\.json$/);
-    if (req.method === 'GET' && m) {
+    if (method === 'GET' && m) {
       try {
         const body = await readFile(path.join(reportsDir, `${m[1]}.json`));
         return send(res, 200, body, { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=31536000, immutable' });
@@ -596,11 +664,14 @@ export function createApp(cfg, deps = {}) {
     } catch (e) {
       const status = e instanceof HttpError ? e.status : 500;
       if (status === 500) console.error(e);
+      if (res.headersSent) return void res.destroy();
       send(res, status, { error: status === 500 ? 'internal error' : e.message, ...(e.extra || {}) });
     }
   });
+  server.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS;
+  server.headersTimeout = HEADERS_TIMEOUT_MS;
 
-  return { server, attestorAddress, refreshIndex, leaderboard, quotes };
+  return { server, attestorAddress, refreshIndex, leaderboard, quotes, rpc };
 }
 
 export function gradeOf(score) {
@@ -617,6 +688,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const app = createApp(cfg);
   app.server.listen(cfg.port, cfg.host, () => {
     console.log(`ShipBastion Agent ID Gateway on http://${cfg.host}:${cfg.port}`);
-    console.log(`chain ${cfg.chainId} via ${cfg.rpcUrl} | gate ${cfg.gateAddress} | attestor ${app.attestorAddress}`);
+    console.log(`chain ${cfg.chainId} via ${app.rpc.status().map((s) => s.host).join(' -> ')} | gate ${cfg.gateAddress} | attestor ${app.attestorAddress}`);
+    app.refreshIndex(true); // start the event backfill now rather than on the first visitor's request
   });
 }

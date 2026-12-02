@@ -19,14 +19,33 @@ function log(msg) {
   el.textContent = `[${new Date().toLocaleTimeString()}] ${msg}\n` + el.textContent;
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 async function api(method, path, { body, headers = {} } = {}) {
-  const res = await fetch(path, {
+  const init = {
     method,
     headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(state.token ? { authorization: `Bearer ${state.token}` } : {}), ...headers },
     body: body ? JSON.stringify(body) : undefined,
-  });
-  const json = await res.json().catch(() => ({}));
-  return { status: res.status, json, headers: res.headers };
+  };
+  // Reads are retried after a dropped connection or a gateway error, so one network blip doesn't break the page.
+  // Writes are never retried automatically.
+  const tries = method === 'GET' ? 3 : 1;
+  for (let i = 1; ; i++) {
+    let res;
+    try {
+      res = await fetch(path, init);
+    } catch (e) {
+      if (i >= tries) throw new Error(`network error on ${path} (${e.message}); please retry`);
+      await sleep(400 * i);
+      continue;
+    }
+    if (i < tries && res.status >= 502 && res.status <= 504) {
+      await sleep(400 * i);
+      continue;
+    }
+    const json = await res.json().catch(() => ({}));
+    return { status: res.status, json, headers: res.headers };
+  }
 }
 
 // ---------------------------------------------------------------- wallet discovery (EIP-6963 + legacy)
@@ -249,7 +268,17 @@ const guard = (fn) => async () => {
 };
 
 (async function boot() {
-  const r = await api('GET', '/api/config');
+  let r;
+  for (let i = 1; ; i++) {
+    try {
+      r = await api('GET', '/api/config');
+      if (r.status === 200) break;
+      log(`Loading chain config failed (HTTP ${r.status}), retrying...`);
+    } catch (e) {
+      log(`${e.message}, retrying...`);
+    }
+    await sleep(Math.min(10_000, 1500 * i));
+  }
   state.cfg = r.json;
   const c = state.cfg;
   $('netPill').textContent = c.chainName;

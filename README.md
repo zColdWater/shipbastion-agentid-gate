@@ -19,7 +19,7 @@ ShipBastion Agent Gate turns a [Binance Wallet Agent ID](https://www.binance.com
 |---|---|
 | Gateway + dashboard | **https://agentgate.shipbastion.com** (`/api/health`, `/api/config`) |
 | `ShipBastionAgentGate` | [`0xBe9Ab4247a181f8DBbEAB7a6641573Fd2c33D6E5`](https://bscscan.com/address/0xBe9Ab4247a181f8DBbEAB7a6641573Fd2c33D6E5), deploy block 136888355, tx [`0xe33b91a4…937c`](https://bscscan.com/tx/0xe33b91a4482b42d9fcc80bb1a8b68af51f50ea2a7b07dbb275eca73437d1937c) |
-| Source verification | Sourcify **full match** (creation + runtime): https://repo.sourcify.dev/56/0xBe9Ab4247a181f8DBbEAB7a6641573Fd2c33D6E5 |
+| Source verification | Sourcify verified, `match` on both creation and runtime bytecode: https://repo.sourcify.dev/56/0xBe9Ab4247a181f8DBbEAB7a6641573Fd2c33D6E5. The contract is compiled with `bytecode_hash = "none"` (`contracts/foundry.toml`), so the bytecode carries no metadata hash and Sourcify's higher `exact_match` tier is not attainable for it by design. |
 | Agent ID registry (immutable) | official SPACE ID Agent ID `0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F` (`registryIsOfficial: true`) |
 | Pay token | BSC-USD `0x55d398326f99059fF775485246999027B3197955`; prices 0.0002 BNB or 0.10 USDT per scan |
 | Treasury (receives every payment in the same tx) | `0x4Ac77B91D00E4E7707868FfAbeF8a544637FE6b0` |
@@ -198,6 +198,13 @@ We recommend moving ownership to a multisig after launch.
 - Token transfers handle tokens that return nothing (USDT-style) as well as tokens that return a bool. Calls to addresses with no code are rejected.
 - A broken or reverting registry is treated as "not a holder", so payments cannot be bricked.
 - Gateway: single-use 5-minute sign-in nonces, HMAC session tokens, rate limits, a 16 KB body cap, and a strict CSP with no inline scripts. Targets must be public https hostnames, which blocks SSRF to localhost and IP addresses. A paid receipt stays retryable if the upstream scan fails.
+- Gateway reliability:
+  - Chain reads fall back across RPC endpoints (`RPC_URL`, then `RPC_FALLBACK_URLS`; on chain 56 the default fallback is `bsc-dataseed.binance.org`). Reverts are never retried.
+  - `/api/config` is cached for 60 s. Concurrent requests share one read, and the last good copy is served if every endpoint is down (`x-cache: hit|miss|stale`).
+  - Keep-alive (125 s) outlasts Caddy's 2-minute upstream idle timeout, so the proxy always closes idle connections first.
+  - The event indexer runs one refresh at a time, resumes per 5,000-block chunk, and never holds a request for more than 3 s.
+  - `HEAD` is answered like `GET`.
+  - The dashboard retries reads after a dropped connection.
 - Coverage: 99.1% lines and 96.3% branches on `ShipBastionAgentGate.sol` (`forge coverage`).
 - Independent review (2026-11-30, PoC-driven) found one high-severity issue and two low-severity issues. All three are fixed and covered by regression tests:
   - **Stale-override (high).** A withheld older "safe" attestation could replace a newer bad audit or undo a revocation. Fix: a signed `issuedAt` field, latest-only-if-newer ordering, revocation cutoffs, and freshness measured from scan time.
