@@ -35,7 +35,7 @@ Target: **at least 30 distinct Agent ID addresses** calling `payForScan` or `rec
 > Built for the Agent ID Hackathon: ShipBastion Agent Gate.
 > If you hold an Agent ID (name.ai), you get a free live security scan of your dApp and its BNB Chain contract every day. You can also publish the result on-chain, where any contract can check it with isSafeToInteract().
 > Works with Binance Agentic Wallet (EIP-712 plus baw), MetaMask and the Binance Wallet extension.
-> Open source: github.com/zColdWater/shipbastion-bnb-agentid
+> Open source: github.com/zColdWater/shipbastion-agentid-gate
 > #BinanceWalletHackathon #AgenticWallet
 
 **Reply to a fellow team (public, helpful, no pressure)**
